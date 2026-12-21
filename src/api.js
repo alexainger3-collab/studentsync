@@ -25,6 +25,8 @@ export const api = {
   me: () => request("GET", "/auth/me"),
   getData: () => request("GET", "/data"),
   saveData: (data) => request("PUT", "/data", data),
+  getRatings: () => request("GET", "/ratings"),
+  saveRatings: (ratings) => request("PUT", "/ratings", ratings),
   createCheckoutSession: () => request("POST", "/billing/create-checkout-session"),
   createPortalSession: () => request("POST", "/billing/create-portal-session"),
 };
