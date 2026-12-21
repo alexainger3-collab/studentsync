@@ -317,10 +317,11 @@ function revisionPlan(data, ratings, todayISO) {
   for (let m = startOfWeekMonday(fromISO(todayISO)); toISO(m) <= lastExam.date; m = addDays(m, 7)) {
     days.push(...generateWeekSchedule(m, data).filter((d) => d.iso >= todayISO));
   }
-  return buildPlan({ data, ratings, days });
+  return { ...buildPlan({ data, ratings, days }), startsOn: todayISO };
 }
 
 // Adds `topics` to study blocks: what was covered if ticked off, else what's planned.
+// Planned sessions without any get a `note` saying why instead.
 function withTopics(weekDays, plan, completions = {}) {
   return weekDays.map((d) => ({
     ...d,
@@ -328,7 +329,9 @@ function withTopics(weekDays, plan, completions = {}) {
       if (b.category !== "Independent Study") return b;
       const key = `${d.iso}__${b.id}`;
       const topics = completions[key] ? completions[key].topics : plan?.blocks[key];
-      return topics?.length ? { ...b, topics } : b;
+      if (topics?.length) return { ...b, topics };
+      if (completions[key] || !plan?.subjects.some((s) => s.id === b.subjectId)) return b;
+      return { ...b, note: d.iso < plan.startsOn ? "Not ticked off, topics moved to later" : "Rate topics to fill this" };
     }),
   }));
 }
@@ -1006,7 +1009,7 @@ function TodayAgenda({ data, plan, ratings, onRate, completions, onToggleComplet
 /* ---------------------------------------------------------------------- */
 const GRID_START = 0;    // 00:00
 const GRID_END = 24 * 60; // 24:00
-const ROW_PX = 26; // px per hour
+const ROW_PX = 36; // px per hour — fits a caption under anything of 45 minutes or more
 const gridHeight = ((GRID_END - GRID_START) / 60) * ROW_PX;
 
 function CalendarGrid({ weekDays, completions, onToggleComplete }) {
@@ -1071,22 +1074,27 @@ function CalendarGrid({ weekDays, completions, onToggleComplete }) {
               const isDone = trackable && !!completions[`${day.iso}__${b.id}`];
               const topicNames = (b.topics || []).map((t) => ITEMS.get(t.id)).filter(Boolean)
                 .map((item) => (item.code ? `${item.code} ${item.name}` : item.name));
+              const caption = topicNames.join("; ") || b.note || `${minToLabel(b.start)}–${minToLabel(b.end)}`;
+              const captionBelow = height >= 26;
+              const captionStyle = { fontSize: 9, lineHeight: "11px", color: COLORS.textMuted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" };
               return (
-                <div key={b.id} title={[`${b.label} · ${minToLabel(b.start)}–${minToLabel(b.end)}`, ...topicNames].join("\n")} style={{
+                <div key={b.id} title={[`${b.label} · ${minToLabel(b.start)}–${minToLabel(b.end)}`, ...(topicNames.length ? topicNames : [b.note])].filter(Boolean).join("\n")} style={{
                   position: "absolute", top, height, left: 3, right: 3,
                   background: `${color}26`, borderLeft: `3px solid ${color}`,
-                  borderRadius: 5, padding: "3px 6px", overflow: "hidden",
+                  borderRadius: 5, padding: height >= 32 ? "3px 6px" : "1px 6px", overflow: "hidden",
                   opacity: isDone ? 0.55 : 1,
                 }}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, lineHeight: "13px" }}>
                       <Icon size={10} color={color} style={{ flexShrink: 0 }} />
                       {b.priority && <Star size={9} color="#E8A93D" fill="#E8A93D" style={{ flexShrink: 0 }} />}
                       <span style={{
                         fontSize: 11, fontWeight: 600, color: COLORS.textLight,
                         whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
                         textDecoration: isDone ? "line-through" : "none",
+                        maxWidth: captionBelow ? "100%" : "55%", flexShrink: captionBelow ? 1 : 0,
                       }}>{b.label}</span>
+                      {!captionBelow && <span className="ss-mono" data-caption style={{ ...captionStyle, minWidth: 0 }}>{caption}</span>}
                     </div>
                     {trackable && (
                       <button
@@ -1101,11 +1109,7 @@ function CalendarGrid({ weekDays, completions, onToggleComplete }) {
                       </button>
                     )}
                   </div>
-                  {height > 30 && (
-                    <div className="ss-mono" style={{ fontSize: 9, color: COLORS.textMuted, marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {topicNames.length ? topicNames.join("; ") : `${minToLabel(b.start)}–${minToLabel(b.end)}`}
-                    </div>
-                  )}
+                  {captionBelow && <div className="ss-mono" data-caption style={captionStyle}>{caption}</div>}
                 </div>
               );
             })}
