@@ -10,6 +10,10 @@ import { api } from "./api.js";
 import { Login } from "./Login.jsx";
 import { Signup } from "./Signup.jsx";
 import { Locked } from "./Locked.jsx";
+import { StudyPage, SessionTopics } from "./revision/StudyPage.jsx";
+import {
+  DEFAULT_MINUTES, ITEMS, activeCourses, buildPlan, courseName, coursesForSubject, examsFor, subjectEndsOn,
+} from "./revision/planner.js";
 
 const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const DAY_SHORT = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
@@ -219,6 +223,11 @@ function generateWeekSchedule(monday, data) {
         });
       });
 
+    examsFor(data).filter((e) => e.date === iso).forEach((e) => {
+      const start = timeToMin(e.start);
+      blocks.push({ start, end: Math.min(24 * 60, start + e.minutes), category: "School", label: e.label, id: `exam-${e.id}`, priority: true });
+    });
+
     days.push({ date, iso, holiday, blocks });
   }
 
@@ -239,7 +248,9 @@ function generateWeekSchedule(monday, data) {
   const AUTO_SCHEDULE_BUFFER = 15;
   const subjects = (profile.studySubjects || [])
     .filter((s) => s.hoursPerWeek > 0)
-    .map((s) => ({ ...s, remaining: Math.round(s.hoursPerWeek * 60) }));
+    .map((s) => ({ ...s, remaining: Math.round(s.hoursPerWeek * 60), endsOn: subjectEndsOn(s, data) }));
+  // A subject linked to exams stops being scheduled once its last one arrives.
+  const canPlace = (s, iso) => s.remaining > 0 && (!s.endsOn || iso < s.endsOn);
   const gapQueues = days.map((d) => {
     const busy = d.blocks.map((b) => ({
       start: Math.max(0, b.start - AUTO_SCHEDULE_BUFFER),
@@ -260,12 +271,12 @@ function generateWeekSchedule(monday, data) {
       if (!q.length) continue;
 
       let attempts = 0;
-      while (subjects[subjectPtr].remaining <= 0 && attempts < subjects.length) {
+      while (!canPlace(subjects[subjectPtr], days[i].iso) && attempts < subjects.length) {
         subjectPtr = (subjectPtr + 1) % subjects.length;
         attempts++;
       }
       const subject = subjects[subjectPtr];
-      if (subject.remaining <= 0) break; // every subject's weekly total is used up
+      if (!canPlace(subject, days[i].iso)) continue; // nothing left to place on this day
 
       const gap = q[0];
       const gapLen = gap.end - gap.start;
@@ -279,6 +290,7 @@ function generateWeekSchedule(monday, data) {
         end: gap.start + chunk,
         category: "Independent Study",
         label: subject.label,
+        subjectId: subject.id,
         id: `study-${subject.id}-${i}-${gap.start}`,
       });
       gap.start += chunk;
@@ -293,6 +305,32 @@ function generateWeekSchedule(monday, data) {
 
   days.forEach((d) => d.blocks.sort((a, b) => a.start - b.start));
   return days;
+}
+
+/* ---------------------------------------------------------------------- */
+/*  Revision plan — which subtopics each Independent Study block covers    */
+/* ---------------------------------------------------------------------- */
+function revisionPlan(data, ratings, todayISO) {
+  const lastExam = examsFor(data).at(-1);
+  if (!ratings || !activeCourses(data).length || !lastExam) return null;
+  const days = [];
+  for (let m = startOfWeekMonday(fromISO(todayISO)); toISO(m) <= lastExam.date; m = addDays(m, 7)) {
+    days.push(...generateWeekSchedule(m, data).filter((d) => d.iso >= todayISO));
+  }
+  return buildPlan({ data, ratings, days });
+}
+
+// Adds `topics` to study blocks: what was covered if ticked off, else what's planned.
+function withTopics(weekDays, plan, completions = {}) {
+  return weekDays.map((d) => ({
+    ...d,
+    blocks: d.blocks.map((b) => {
+      if (b.category !== "Independent Study") return b;
+      const key = `${d.iso}__${b.id}`;
+      const topics = completions[key] ? completions[key].topics : plan?.blocks[key];
+      return topics?.length ? { ...b, topics } : b;
+    }),
+  }));
 }
 
 /* ---------------------------------------------------------------------- */
@@ -842,11 +880,14 @@ function TermThermometer({ term, holidays, weekMonday }) {
 /* ---------------------------------------------------------------------- */
 /*  Today agenda                                                           */
 /* ---------------------------------------------------------------------- */
-function TodayAgenda({ data, completions, onToggleComplete, onToggleAssignment }) {
+function TodayAgenda({ data, plan, ratings, onRate, completions, onToggleComplete, onToggleAssignment }) {
   const now = new Date();
   const nowMin = now.getHours() * 60 + now.getMinutes();
   const todayISO = toISO(now);
-  const todayWeekDays = useMemo(() => generateWeekSchedule(startOfWeekMonday(now), data), [data]);
+  const todayWeekDays = useMemo(
+    () => withTopics(generateWeekSchedule(startOfWeekMonday(fromISO(todayISO)), data), plan, data.completions),
+    [data, plan, todayISO]
+  );
   const today = todayWeekDays.find((d) => d.iso === todayISO);
   const blocks = today?.blocks || [];
   const nextBlock = blocks.find((b) => b.start > nowMin);
@@ -918,6 +959,7 @@ function TodayAgenda({ data, completions, onToggleComplete, onToggleAssignment }
             return (
               <div key={b.id} style={{
                 display: "flex", alignItems: "center", gap: 12, padding: "10px 14px", borderRadius: 10,
+                flexWrap: b.topics ? "wrap" : "nowrap",
                 background: isNow ? `${color}1f` : COLORS.panel,
                 border: `1px solid ${isNow ? color : COLORS.hair}`,
                 opacity: isPast && !isNow ? 0.6 : 1,
@@ -949,6 +991,7 @@ function TodayAgenda({ data, completions, onToggleComplete, onToggleAssignment }
                     {isDone ? <CheckSquare size={16} /> : <Square size={16} />}
                   </button>
                 )}
+                {b.topics && <SessionTopics parts={b.topics} ratings={ratings || {}} onRate={onRate} isDone={isDone} />}
               </div>
             );
           })}
@@ -1026,8 +1069,10 @@ function CalendarGrid({ weekDays, completions, onToggleComplete }) {
               const Icon = CATEGORY_ICON[b.category] || BookOpen;
               const trackable = TRACKABLE_CATEGORIES.includes(b.category) && day.iso <= todayISO;
               const isDone = trackable && !!completions[`${day.iso}__${b.id}`];
+              const topicNames = (b.topics || []).map((t) => ITEMS.get(t.id)).filter(Boolean)
+                .map((item) => (item.code ? `${item.code} ${item.name}` : item.name));
               return (
-                <div key={b.id} title={`${b.label} · ${minToLabel(b.start)}–${minToLabel(b.end)}`} style={{
+                <div key={b.id} title={[`${b.label} · ${minToLabel(b.start)}–${minToLabel(b.end)}`, ...topicNames].join("\n")} style={{
                   position: "absolute", top, height, left: 3, right: 3,
                   background: `${color}26`, borderLeft: `3px solid ${color}`,
                   borderRadius: 5, padding: "3px 6px", overflow: "hidden",
@@ -1057,8 +1102,8 @@ function CalendarGrid({ weekDays, completions, onToggleComplete }) {
                     )}
                   </div>
                   {height > 30 && (
-                    <div className="ss-mono" style={{ fontSize: 9, color: COLORS.textMuted, marginTop: 2 }}>
-                      {minToLabel(b.start)}–{minToLabel(b.end)}
+                    <div className="ss-mono" style={{ fontSize: 9, color: COLORS.textMuted, marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {topicNames.length ? topicNames.join("; ") : `${minToLabel(b.start)}–${minToLabel(b.end)}`}
                     </div>
                   )}
                 </div>
@@ -2105,7 +2150,24 @@ function Dashboard({ data, setData }) {
   const [showReset, setShowReset] = useState(false);
   const [showSleepLog, setShowSleepLog] = useState(false);
 
-  const weekDays = useMemo(() => generateWeekSchedule(monday, data), [monday, data]);
+  // Topic ratings are stored apart from the rest of the data; null until loaded.
+  const [ratings, setRatings] = useState(null);
+  const ratingsRef = useRef({});
+  const updateRatings = useCallback((next) => { ratingsRef.current = next; setRatings(next); }, []);
+  useEffect(() => {
+    let live = true;
+    api.getRatings()
+      .then((saved) => { if (live) updateRatings(saved); })
+      .catch((err) => { if (live) setSyncError(`Couldn't load your topic ratings — ${err.message}`); });
+    return () => { live = false; };
+  }, [updateRatings]);
+
+  const todayISO = toISO(new Date());
+  const plan = useMemo(() => revisionPlan(data, ratings, todayISO), [data, ratings, todayISO]);
+  const weekDays = useMemo(
+    () => withTopics(generateWeekSchedule(monday, data), plan, data.completions),
+    [monday, data, plan]
+  );
   const anyHoliday = weekDays.some((d) => d.holiday);
 
   const [resetting, setResetting] = useState(false);
@@ -2133,6 +2195,7 @@ function Dashboard({ data, setData }) {
       delete completions[key];
     } else {
       completions[key] = { iso, category: block.category, label: block.label, minutes: block.end - block.start };
+      if (block.topics) Object.assign(completions[key], { topics: block.topics, at: Date.now() });
     }
     const next = { ...data, completions };
     setData(next); // optimistic
@@ -2142,6 +2205,65 @@ function Dashboard({ data, setData }) {
       setData(data); // roll back
       setSyncError(`Couldn't save that — ${err.message}`);
     }
+  };
+
+  const saveAll = async (next) => {
+    setData(next); // optimistic
+    try {
+      await api.saveData(next);
+      return true;
+    } catch (err) {
+      setData(data); // roll back
+      setSyncError(`Couldn't save that — ${err.message}`);
+      return false;
+    }
+  };
+
+  const rateTopic = async (id, r) => {
+    const before = ratingsRef.current[id];
+    const rating = { r, t: Date.now() };
+    updateRatings({ ...ratingsRef.current, [id]: rating });
+    try {
+      await api.saveRatings({ [id]: rating });
+    } catch (err) {
+      if (ratingsRef.current[id] === rating) {
+        const next = { ...ratingsRef.current };
+        if (before) next[id] = before;
+        else delete next[id];
+        updateRatings(next);
+      }
+      setSyncError(`Couldn't save that rating — ${err.message}`);
+    }
+  };
+
+  const importRatings = async (imported, courses) => {
+    updateRatings(await api.saveRatings(imported));
+    const subjects = data.profile.studySubjects || [];
+    const added = courses
+      .filter((c) => !subjects.some((s) => coursesForSubject(s, courses).includes(c)))
+      .map((c) => ({ id: `subj-${c}-${Date.now()}`, label: courseName(c), hoursPerWeek: 4, course: c }));
+    return saveAll({
+      ...data,
+      profile: { ...data.profile, studySubjects: [...subjects, ...added] },
+      revision: { ...data.revision, courses },
+    });
+  };
+
+  // For revision outside a planned session, or a session that was never ticked off.
+  const toggleRevisedToday = (id) => {
+    const key = `${todayISO}__topic-${id}`;
+    const completions = { ...(data.completions || {}) };
+    if (completions[key]) {
+      delete completions[key];
+    } else {
+      const r = ratingsRef.current[id].r;
+      const minutes = Math.round({ ...DEFAULT_MINUTES, ...data.revision?.minutes }[r] / (r === "r" ? 2 : 1));
+      completions[key] = {
+        iso: todayISO, category: "Independent Study", label: ITEMS.get(id).name, minutes,
+        topics: [{ id, min: minutes, units: 1, task: "Revised" }], at: Date.now(),
+      };
+    }
+    saveAll({ ...data, completions });
   };
 
   const toggleAssignmentDone = async (id) => {
@@ -2287,7 +2409,7 @@ function Dashboard({ data, setData }) {
         </div>
       </div>
 
-      <div style={{ display: "flex", gap: 6, marginTop: 18 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 18 }}>
         <button
           onClick={() => setPage("today")}
           className="ss-mono"
@@ -2311,6 +2433,17 @@ function Dashboard({ data, setData }) {
           <CalendarDays size={13} />Calendar
         </button>
         <button
+          onClick={() => setPage("study")}
+          className="ss-mono"
+          style={{
+            display: "flex", alignItems: "center", gap: 6, padding: "8px 14px", borderRadius: 8, cursor: "pointer",
+            fontSize: 12, fontWeight: 600, border: `1px solid ${COLORS.hair}`,
+            background: page === "study" ? COLORS.panelSoft : "transparent",
+            color: page === "study" ? COLORS.textLight : COLORS.textMuted,
+          }}>
+          <BookOpen size={13} />Independent Study
+        </button>
+        <button
           onClick={() => setPage("stats")}
           className="ss-mono"
           style={{
@@ -2325,7 +2458,18 @@ function Dashboard({ data, setData }) {
 
       {page === "today" && (
         <div style={{ marginTop: 18 }}>
-          <TodayAgenda data={data} completions={data.completions || {}} onToggleComplete={toggleComplete} onToggleAssignment={toggleAssignmentDone} />
+          <TodayAgenda data={data} plan={plan} ratings={ratings} onRate={rateTopic} completions={data.completions || {}} onToggleComplete={toggleComplete} onToggleAssignment={toggleAssignmentDone} />
+        </div>
+      )}
+
+      {page === "study" && (
+        <div style={{ marginTop: 18 }}>
+          {ratings ? (
+            <StudyPage data={data} ratings={ratings} plan={plan} todayISO={todayISO} onRate={rateTopic}
+              onSaveData={saveAll} onImport={importRatings} onRevised={toggleRevisedToday} />
+          ) : (
+            <p style={{ color: COLORS.textMuted, fontSize: 13 }}>Loading your topics… If this doesn't finish, refresh the page.</p>
+          )}
         </div>
       )}
 
@@ -2389,7 +2533,7 @@ function Dashboard({ data, setData }) {
           <div className="ss-modal-panel" style={{ background: COLORS.paper, borderRadius: 16, padding: 26, width: 340 }}>
             <h3 style={{ marginTop: 0, color: COLORS.textDark }}>Reset everything?</h3>
             <p style={{ fontSize: 13, color: "#6b6650" }}>
-              This clears your sleep setting, term dates, holidays, commitments, ticked-off progress and sleep log, and takes you back to setup.
+              This clears your sleep setting, term dates, holidays, commitments, ticked-off progress and sleep log, and takes you back to setup. Your topic ratings are kept.
             </p>
             {resetError && <p style={{ color: COLORS.Work, fontSize: 13 }}>{resetError}</p>}
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 16 }}>

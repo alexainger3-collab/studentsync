@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { SqliteSessionStore } from "./db/sqliteSessionStore.js";
 import { authRouter } from "./routes/auth.js";
 import { appDataRouter } from "./routes/appData.js";
+import { ratingsRouter } from "./routes/ratings.js";
 import { privacyPolicyHtml } from "./routes/privacy.js";
 import { billingRouter, stripeWebhookHandler } from "./routes/billing.js";
 
@@ -46,6 +47,7 @@ export function createApp() {
   app.get("/api/health", (req, res) => res.json({ ok: true }));
   app.use("/api/auth", authRouter);
   app.use("/api/data", appDataRouter);
+  app.use("/api/ratings", ratingsRouter);
   app.use("/api/billing", billingRouter);
 
   app.use("/api", (req, res) => {

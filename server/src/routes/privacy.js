@@ -21,6 +21,7 @@ export const privacyPolicyHtml = `<!doctype html>
   <ul>
     <li><strong>Account information:</strong> your email address, and your password — stored only as a one-way bcrypt hash, never in plain text.</li>
     <li><strong>Schedule data you enter:</strong> your class/work/sport commitments, activities, holidays, sleep logs, and study preferences.</li>
+    <li><strong>Revision data you enter:</strong> your red, amber or green rating for each topic, your exam dates, and the study sessions you tick off.</li>
   </ul>
 
   <h2>How it's used</h2>
